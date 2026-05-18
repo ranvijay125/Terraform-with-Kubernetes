@@ -1,0 +1,182 @@
+variable "ingress_rules" {
+  type = list(object({
+    from_port = number
+    to_port = number
+    protocol = string
+    cidr_blocks = list(string)
+  }))
+}
+
+resource "aws_security_group" "nodes" {
+  dynamic "ingress" {
+    for_each = var.ingress_rules
+    content {
+      from_port = ingress.value.from_port
+      to_port = ingress.value.to_port
+      protocol = ingress.value.protocol
+      cidr_blocks = ingress.value.cidr_blocks
+    }
+  }
+}
+
+
+
+variable "allowed_namespaces" {
+  type = set(string)
+}
+
+resource "kubernetes_role_binding" "devs" {
+  for_each = var.allowed_namespaces
+  metadata { namespace = each.value }
+}
+
+
+
+
+
+variable "pod_resources" {
+  type = object({
+    requests = object({ cpu = string, memory = string })
+    limits = object({ cpu = string, memory = string })
+  })
+}
+
+resource "kubernetes_deployment" "app" {
+  spec {
+    template {
+      spec {
+        container {
+          resources {
+            requests = var.pod_resources.requests
+            limits = var.pod_resources.limits
+          }
+        }
+      }
+    }
+  }
+}
+
+
+variable "app_image_tag" {
+  type = string
+  default = "latest"
+}
+
+resource "kubernetes_deployment" "app" {
+  spec {
+    template {
+      spec {
+        container {
+          image = "123456789.dkr.ecr.us-east-1.amazonaws.com/app:${var.app_image_tag}"
+        }
+      }
+    }
+  }
+}
+
+
+
+variable "namespaces" {
+  type = list(string)
+}
+
+resource "kubernetes_namespace" "namespaces" {
+  for_each = toset(var.namespaces)
+  metadata { name = each.value }
+}
+
+
+
+variable "create_vpc" {
+  type = bool
+  default = true
+}
+
+module "vpc" {
+  count = var.create_vpc? 1 : 0
+  source = "terraform-aws-modules/vpc/aws"
+}
+
+
+
+variable "db_password" {
+  type = string
+  sensitive = true
+}
+
+resource "kubernetes_secret" "db" {
+  data = {
+    password = var.db_password
+  }
+}
+
+
+variable "env" {
+  type = string
+  validation {
+    condition = contains(["dev", "stage", "prod"], var.env)
+    error_message = "env must be dev, stage, or prod."
+  }
+}
+
+
+
+variable "namespace_annotations" {
+  type = map(string)
+}
+
+resource "kubernetes_namespace" "team" {
+  metadata {
+    annotations = var.namespace_annotations
+  }
+}
+
+
+variable "node_taints" {
+  type = map(string)
+  default = {
+    "dedicated" = "gpu:NoSchedule"
+  }
+}
+
+module "eks" {
+  eks_managed_node_groups = {
+    gpu = {
+      taints = var.node_taints
+    }
+  }
+}
+
+
+
+variable "allowed_ports" {
+  type = list(number)
+  default = [443, 80, 22]
+}
+
+resource "aws_security_group_rule" "ingress" {
+  count = length(var.allowed_ports)
+  from_port = var.allowed_ports[count.index]
+  to_port = var.allowed_ports[count.index]
+}
+
+
+variable "environment" {
+  type = string
+}
+
+resource "aws_eks_cluster" "main" {
+  name = "${var.environment}-cluster"
+  tags = { Environment = var.environment }
+}
+
+
+variable "aws_region" {
+  type = string
+  default = "us-east-1"
+}
+
+provider "aws" {
+  region = var.aws_region
+}
+
